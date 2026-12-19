@@ -255,6 +255,16 @@ Input and output guardrails provide security controls, while Human-in-the-Loop w
 Together, these components form a scalable, secure, and observable enterprise RAG and Agentic AI system.
 
 
+## Implementation Steps
+
+The project is divided into four phases to ensure a structured development process.
+
+- **Phase 1 — Infrastructure:** Set up the environment, PostgreSQL, AWS services, and Pinecone vector database.
+- **Phase 2 — AI Engineering:** Implement RAG, memory management, guardrails, observability, Human-in-the-Loop (HITL), and LangGraph workflows.
+- **Phase 3 — Full-Stack Application:** Develop the backend APIs and frontend using HTML, CSS, and JavaScript.
+- **Phase 4 — Integration and Testing:** Configure S3 CORS, perform testing, prepare documentation, and demonstrate the complete end-to-end application.
+
+
 
 
 
