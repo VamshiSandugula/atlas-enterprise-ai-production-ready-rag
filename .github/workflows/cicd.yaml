@@ -1,4 +1,4 @@
-
+```yaml
 name: Atlas Enterprise AI CI/CD
 
 on:
@@ -16,6 +16,11 @@ permissions:
 concurrency:
   group: atlas-deployment
   cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
+  AWS_ACCOUNT_ID: "352247465437"
+  ECR_REPOSITORY: atlas
 
 jobs:
 
@@ -41,7 +46,7 @@ jobs:
           python -m compileall -q app worker scripts
 
   # ==========================================
-  # 2. CONTINUOUS DELIVERY - BUILD AND PUSH ECR
+  # 2. CONTINUOUS DELIVERY - AMAZON ECR
   # ==========================================
 
   build-and-push-ecr-image:
@@ -59,7 +64,32 @@ jobs:
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: ${{ secrets.AWS_REGION }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Verify AWS Account
+        run: |
+          set -euo pipefail
+
+          ACCOUNT_ID=$(aws sts get-caller-identity \
+            --query Account \
+            --output text)
+
+          if [ "$ACCOUNT_ID" != "$AWS_ACCOUNT_ID" ]; then
+            echo "::error::AWS account mismatch"
+            exit 1
+          fi
+
+          echo "AWS account verified: $ACCOUNT_ID"
+
+      - name: Verify ECR Repository
+        run: |
+          set -euo pipefail
+
+          aws ecr describe-repositories \
+            --repository-names "$ECR_REPOSITORY" \
+            --region "$AWS_REGION"
+
+          echo "ECR repository verified"
 
       - name: Login to Amazon ECR
         id: login-ecr
@@ -68,26 +98,25 @@ jobs:
       - name: Build and Push Docker Image
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
-          ECR_REPOSITORY: ${{ secrets.ECR_REPOSITORY_NAME }}
           IMAGE_TAG: ${{ github.sha }}
+
         run: |
           set -euo pipefail
-
-          test -n "$ECR_REGISTRY"
-          test -n "$ECR_REPOSITORY"
 
           IMAGE="$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
 
           echo "Building Docker image..."
+
           docker build -t "$IMAGE" .
 
-          echo "Pushing image to Amazon ECR..."
+          echo "Pushing Docker image to ECR..."
+
           docker push "$IMAGE"
 
-          echo "Docker image pushed successfully"
+          echo "Successfully pushed: $IMAGE"
 
   # ==========================================
-  # 3. CONTINUOUS DEPLOYMENT - EC2
+  # 3. CONTINUOUS DEPLOYMENT - AWS EC2
   # ==========================================
 
   continuous-deployment:
@@ -99,30 +128,18 @@ jobs:
 
     steps:
 
-      # ----------------------------------------
-      # AWS AUTHENTICATION
-      # ----------------------------------------
-
       - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: ${{ secrets.AWS_REGION }}
+          aws-region: ${{ env.AWS_REGION }}
 
       - name: Login to Amazon ECR
+        id: login-ecr
         uses: aws-actions/amazon-ecr-login@v2
 
-      # ----------------------------------------
-      # CONSTRUCT DOCKER IMAGE URI
-      # ----------------------------------------
-
-      - name: Construct ECR Image URI
-        id: image
-        env:
-          AWS_REGION: ${{ secrets.AWS_REGION }}
-          ECR_REPOSITORY: ${{ secrets.ECR_REPOSITORY_NAME }}
-          IMAGE_TAG: ${{ github.sha }}
+      - name: Verify AWS Account
         run: |
           set -euo pipefail
 
@@ -130,33 +147,44 @@ jobs:
             --query Account \
             --output text)
 
-          REGISTRY="${ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+          if [ "$ACCOUNT_ID" != "$AWS_ACCOUNT_ID" ]; then
+            echo "::error::AWS account mismatch"
+            exit 1
+          fi
+
+      - name: Construct ECR Image URI
+        id: image
+        env:
+          IMAGE_TAG: ${{ github.sha }}
+
+        run: |
+          set -euo pipefail
+
+          REGISTRY="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
 
           IMAGE="${REGISTRY}/${ECR_REPOSITORY}:${IMAGE_TAG}"
 
           echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
-          echo "ECR image URI constructed successfully"
 
-      # ----------------------------------------
-      # PULL IMAGE
-      # ----------------------------------------
+          echo "Deployment image: $IMAGE"
 
       - name: Pull Docker Image
         env:
           IMAGE: ${{ steps.image.outputs.image }}
+
         run: |
           set -euo pipefail
+
           docker pull "$IMAGE"
 
-      # ----------------------------------------
+      # ======================================
       # VALIDATE APPLICATION SECRETS
-      # ----------------------------------------
+      # ======================================
 
       - name: Validate Application Secrets
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          AWS_REGION: ${{ secrets.AWS_REGION }}
           S3_BUCKET: ${{ secrets.S3_BUCKET }}
 
           BEDROCK_EMBED_MODEL: ${{ secrets.BEDROCK_EMBED_MODEL }}
@@ -185,7 +213,6 @@ jobs:
           REQUIRED=(
             AWS_ACCESS_KEY_ID
             AWS_SECRET_ACCESS_KEY
-            AWS_REGION
             S3_BUCKET
             BEDROCK_EMBED_MODEL
             BEDROCK_CHAT_MODEL
@@ -206,58 +233,50 @@ jobs:
 
           for name in "${REQUIRED[@]}"; do
             if [ -z "${!name:-}" ]; then
-              echo "::error::Missing Environment Secret: $name"
+              echo "::error::Missing application secret: $name"
               exit 1
             fi
           done
 
           echo "All required application secrets are available"
 
-      # ----------------------------------------
-      # STOP EXISTING CONTAINER
-      # ----------------------------------------
+      # ======================================
+      # STOP OLD CONTAINER
+      # ======================================
 
       - name: Stop Old Container
         run: |
           docker rm -f atlas-enterprise-ai || true
 
-      # ----------------------------------------
-      # START NEW CONTAINER WITH GITHUB SECRETS
-      # ----------------------------------------
+      # ======================================
+      # START NEW CONTAINER
+      # ======================================
 
       - name: Start New Container
         env:
           IMAGE: ${{ steps.image.outputs.image }}
 
-          # AWS
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          AWS_REGION: ${{ secrets.AWS_REGION }}
-          AWS_DEFAULT_REGION: ${{ secrets.AWS_REGION }}
           S3_BUCKET: ${{ secrets.S3_BUCKET }}
 
-          # Bedrock
           BEDROCK_EMBED_MODEL: ${{ secrets.BEDROCK_EMBED_MODEL }}
           BEDROCK_CHAT_MODEL: ${{ secrets.BEDROCK_CHAT_MODEL }}
           EMBED_DIM: ${{ secrets.EMBED_DIM }}
 
-          # Pinecone
           PINECONE_API_KEY: ${{ secrets.PINECONE_API_KEY }}
           PINECONE_INDEX_NAME: ${{ secrets.PINECONE_INDEX_NAME }}
           PINECONE_CLOUD: ${{ secrets.PINECONE_CLOUD }}
           PINECONE_REGION: ${{ secrets.PINECONE_REGION }}
           PINECONE_READY_TIMEOUT: ${{ secrets.PINECONE_READY_TIMEOUT }}
 
-          # PostgreSQL
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
 
-          # RIUS Observability
           RIUS_API_KEY: ${{ secrets.RIUS_API_KEY }}
           RIUS_SERVICE_NAME: ${{ secrets.RIUS_SERVICE_NAME }}
           RIUS_DISABLED: ${{ secrets.RIUS_DISABLED }}
           RIUS_CAPTURE_CONTENT: ${{ secrets.RIUS_CAPTURE_CONTENT }}
 
-          # Application
           HITL_ENABLED: ${{ secrets.HITL_ENABLED }}
           MEMORY_TURNS: ${{ secrets.MEMORY_TURNS }}
 
@@ -270,7 +289,7 @@ jobs:
             -e AWS_ACCESS_KEY_ID \
             -e AWS_SECRET_ACCESS_KEY \
             -e AWS_REGION \
-            -e AWS_DEFAULT_REGION \
+            -e AWS_DEFAULT_REGION="$AWS_REGION" \
             -e S3_BUCKET \
             -e BEDROCK_EMBED_MODEL \
             -e BEDROCK_CHAT_MODEL \
@@ -290,9 +309,9 @@ jobs:
             -p 8000:8000 \
             "$IMAGE"
 
-      # ----------------------------------------
+      # ======================================
       # VERIFY DEPLOYMENT
-      # ----------------------------------------
+      # ======================================
 
       - name: Verify Deployment
         run: |
@@ -305,7 +324,9 @@ jobs:
             atlas-enterprise-ai | grep -qx true; then
 
             echo "::error::Container is not running"
+
             docker logs --tail 100 atlas-enterprise-ai
+
             exit 1
           fi
 
@@ -317,9 +338,9 @@ jobs:
 
           echo "Atlas Enterprise AI deployed successfully"
 
-      # ----------------------------------------
+      # ======================================
       # CLEANUP
-      # ----------------------------------------
+      # ======================================
 
       - name: Clean Unused Docker Images
         run: |
