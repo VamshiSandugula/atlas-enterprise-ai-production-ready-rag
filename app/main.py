@@ -17,7 +17,7 @@ from app.memory import history, save_turn, list_messages
 from worker.ingest import process_s3_key
 
 initialize()
-
+  
 
 BASE=Path(__file__).resolve().parent
 app=FastAPI(title='Atlas Enterprise RAG',docs_url='/api/docs')
